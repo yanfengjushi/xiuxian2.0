@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>修真录 · 天地玄黄</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:#1a1a1a;color:#d4c5a9;font-family:"Noto Serif SC",serif;padding:10px;display:flex;justify-content:center}
+    .container{max-width:420px;width:100%}
+    .panel{background:#2b2b2b;border:1px solid #5a4a3a;border-radius:12px;padding:14px;margin:8px 0;box-shadow:0 2px 6px rgba(0,0,0,0.5)}
+    .btn{display:block;width:100%;padding:14px;margin:6px 0;background:#3d3226;color:#e3d5b8;border:none;border-radius:8px;font-size:1.2em;text-align:center;cursor:pointer;transition:background 0.2s}
+    .btn:active{background:#5a4a32}
+    .btn.small{font-size:0.95em;padding:10px;margin:4px 0;background:#2a2a2a}
+    .btn.green{background:#2d4a32}
+    .btn.gold{background:#4a3a1e}
+    #log{background:#0f0f0f;padding:10px;height:180px;overflow-y:auto;white-space:pre-wrap;font-size:0.95em;line-height:1.5;border-radius:8px}
+    input{width:100%;padding:12px;background:#1e1e1e;border:1px solid #5a4a3a;color:#d4c5a9;border-radius:8px;font-size:1em;margin:8px 0}
+    .flex-row{display:flex;gap:8px}
+    .flex-row .btn{flex:1}
+    .badge{display:inline-block;background:#4a3a1e;padding:2px 8px;border-radius:6px;font-size:0.8em;margin-left:4px}
+  </style>
+</head>
+<body>
+<div class="container" id="app"></div>
+<script>
+// ==================== 游戏常量 ====================
+const MAJOR_NAMES = ["凡人","练气期","筑基期","金丹期","元婴期","化神期","渡劫期","大乘期"];
+const MINOR_NAMES = ["初期","中期","圆满"];
+
+// 经验阈值表：[大境界][小境界] 所需总经验，突破圆满后需达到 majorBreak 才可晋升大境界
+const EXP_TABLE = [
+  { minor:[0,80,160], majorBreak:250 },
+  { minor:[0,300,600], majorBreak:1000 },
+  { minor:[0,1200,2400], majorBreak:4000 },
+  { minor:[0,5000,10000], majorBreak:16000 },
+  { minor:[0,18000,36000], majorBreak:55000 },
+  { minor:[0,60000,120000], majorBreak:180000 },
+  { minor:[0,200000,400000], majorBreak:600000 },
+  { minor:[0,800000,1600000], majorBreak:2500000 }
+];
+
+// 属性加成：大境界 + 小境界额外
+const ATK_MAJOR = [0,5,15,35,70,130,220,350];
+const DEF_MAJOR = [0,3,10,25,50,90,150,240];
+const HP_MAJOR  = [0,20,50,100,180,300,500,800];
+const ATK_MINOR = [0,2,5];
+const DEF_MINOR = [0,1,3];
+const HP_MINOR  = [0,8,15];
+
+// 灵根及其修炼速度加成系数
+const LINGGEN_LIST = ["金灵根","木灵根","水灵根","火灵根","土灵根","风灵根","雷灵根","冰灵根"];
+const LINGGEN_SPEED = { "金灵根":1.05, "木灵根":1.1, "水灵根":1.05, "火灵根":1.15, "土灵根":1.0, "风灵根":1.2, "雷灵根":1.25, "冰灵根":1.1 };
+
+// 物品定义：功法 (被动)、武技 (主动)、法宝 (被动装备)
+const GONGFA_LIST = {
+  "吐纳术": {hp:20},
+  "金刚体": {def:8},
+  "烈焰诀": {atk:10},
+  "春风化雨": {hp:30, def:5},
+  "幽冥心经": {atk:15, hp:-10}
+};
+const WUJI_LIST = {
+  "基础剑法": {dmg:5, cost:10, desc:"剑出如风，额外伤害5"},
+  "雷霆一击": {dmg:20, cost:25, desc:"引雷入体，伤害+20"},
+  "回春术":  {heal:30, cost:15, desc:"恢复自身30生命"},
+  "破军枪":  {dmg:15, cost:20, desc:"霸气一枪，伤害+15"},
+  "寒冰掌":  {dmg:18, cost:22, desc:"寒气凛然，伤害+18"}
+};
+const FABAO_LIST = {
+  "青冥剑": {atk:12},
+  "玄武盾": {def:15},
+  "灵玉坠": {hp:40},
+  "疾风靴": {def:5, desc:"先手概率提升(未实装)"},
+  "血魂珠": {atk:8, hp:20}
+};
+
+// ==================== 玩家数据模型 ====================
+function createNewPlayer(name){
+  const ling = LINGGEN_LIST[Math.floor(Math.random() * LINGGEN_LIST.length)];
+  return {
+    name: name || "无名修士",
+    realm: 0,           // 大境界索引
+    stage: 0,           // 小境界 0初期,1中期,2圆满
+    exp: 0,
+    hp: 100,
+    maxHp: 100,
+    atk: 10,
+    def: 5,
+    qi: 50,
+    maxQi: 50,
+    spiritStones: 100,
+    linggen: ling,
+    gongfa: [],         // 已学功法名
+    wuji: [],           // 已学武技名
+    fabao: [],          // 拥有法宝名
+    atkBuff: 0          // 丹药临时buff
+  };
+}
+
+// 计算最终属性（考虑境界、功法、法宝）
+function recalcStats(p){
+  const major = p.realm, minor = p.stage;
+  // 基础 + 境界加成
+  p.maxHp = 100 + HP_MAJOR[major] + HP_MINOR[minor];
+  p.atk = 10 + ATK_MAJOR[major] + ATK_MINOR[minor];
+  p.def = 5 + DEF_MAJOR[major] + DEF_MINOR[minor];
+  p.maxQi = 50 + major * 15 + minor * 5;
+  // 功法加成
+  p.gongfa.forEach(name => {
+    const g = GONGFA_LIST[name];
+    if(g){
+      if(g.hp) p.maxHp += g.hp;
+      if(g.atk) p.atk += g.atk;
+      if(g.def) p.def += g.def;
+    }
+  });
+  // 法宝加成
+  p.fabao.forEach(name => {
+    const f = FABAO_LIST[name];
+    if(f){
+      if(f.hp) p.maxHp += f.hp;
+      if(f.atk) p.atk += f.atk;
+      if(f.def) p.def += f.def;
+    }
+  });
+  // 临时buff
+  p.atk += (p.atkBuff || 0);
+  // 确保生命真气不超上限
+  p.hp = Math.min(p.hp, p.maxHp);
+  p.qi = Math.min(p.qi, p.maxQi);
+}
+
+// ==================== 存档管理 ====================
+const SAVE_KEY = 'xiuxian_v2_save';
+function saveGame(){ if(player) localStorage.setItem(SAVE_KEY, JSON.stringify(player)); }
+function loadGame(){
+  const data = localStorage.getItem(SAVE_KEY);
+  if(data){
+    try{
+      player = JSON.parse(data);
+      recalcStats(player);
+      return true;
+    }catch(e){}
+  }
+  return false;
+}
+
+// ==================== 界面渲染 ====================
+let player = null;
+let battleState = null; // 当前战斗状态 { mob, log }
+let gameLog = [];
+
+function render(){
+  const app = document.getElementById('app');
+  if(!player){
+    app.innerHTML = `<div class="panel" style="text-align:center">
+      <h2 style="color:#cfb87c">踏入修真路</h2>
+      <input id="nameInput" placeholder="道号" maxlength="10">
+      <button class="btn" id="startBtn">开始修炼</button>
+    </div>`;
+    document.getElementById('startBtn').onclick = ()=>{
+      const name = document.getElementById('nameInput').value.trim();
+      player = createNewPlayer(name);
+      recalcStats(player);
+      player.hp = player.maxHp;
+      player.qi = player.maxQi;
+      saveGame();
+      render();
+    };
+    return;
+  }
+
+  // 如果在战斗中，渲染战斗界面
+  if(battleState){
+    renderBattle();
+    return;
+  }
+
+  const p = player;
+  const majorName = MAJOR_NAMES[p.realm];
+  const minorName = MINOR_NAMES[p.stage];
+  const nextExp = getNextExpRequirement();
+
+  let statusHtml = `<div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span><b>${p.name}</b> <span class="badge">${p.linggen}</span></span>
+      <span>${majorName}·${minorName}</span>
+    </div>
+    <div>修为：${p.exp}/${nextExp}  ❤️ ${p.hp}/${p.maxHp}  ⚡ ${p.qi}/${p.maxQi}</div>
+    <div>⚔️ ${p.atk}  🛡️ ${p.def}  💎 ${p.spiritStones}</div>
+  </div>`;
+
+  let menuHtml = `<div class="panel">
+    <div class="flex-row">
+      <button class="btn" id="cultivate">修炼</button>
+      <button class="btn" id="breakthrough">突破</button>
+    </div>
+    <div class="flex-row">
+      <button class="btn" id="explore">探索</button>
+      <button class="btn" id="shop">灵药阁</button>
+    </div>
+    <div class="flex-row">
+      <button class="btn small" id="showGongfa">📖功法</button>
+      <button class="btn small" id="showWuji">⚡武技</button>
+      <button class="btn small" id="showFabao">🗡️法宝</button>
+      <button class="btn small" id="showLinggen">🌀灵根</button>
+    </div>
+    <button class="btn small" style="background:#2a2a2a;color:#aaa;margin-top:8px" id="reset">重新开始</button>
+  </div>`;
+
+  let logHtml = `<div class="panel"><div id="log">${gameLog.map(l=>`<p>${l}</p >`).join('')}</div></div>`;
+  app.innerHTML = statusHtml + menuHtml + logHtml;
+
+  // 绑定事件
+  document.getElementById('cultivate').onclick = cultivate;
+  document.getElementById('breakthrough').onclick = breakthrough;
+  document.getElementById('explore').onclick = startExplore;
+  document.getElementById('shop').onclick = shopView;
+  document.getElementById('reset').onclick = ()=>{ if(confirm('重新开始将丢失所有进度！')){ localStorage.removeItem(SAVE_KEY); player=null; battleState=null; gameLog=[]; render(); } };
+  document.getElementById('showGongfa').onclick = ()=> showItems('gongfa', '功法');
+  document.getElementById('showWuji').onclick = ()=> showItems('wuji', '武技');
+  document.getElementById('showFabao').onclick = ()=> showItems('fabao', '法宝');
+  document.getElementById('showLinggen').onclick = showLinggen;
+
+  const logDiv = document.getElementById('log');
+  if(logDiv) logDiv.scrollTop = logDiv.scrollHeight;
+}
+
+function getNextExpRequirement(){
+  const p = player;
+  if(p.stage < 2) return EXP_TABLE[p.realm].minor[p.stage+1];
+  else return EXP_TABLE[p.realm].majorBreak;
+}
+
+function addLog(msg){
+  gameLog.push(msg);
+  if(gameLog.length > 50) gameLog.shift();
+  render();
+}
+
+// ==================== 修炼与突破 ====================
+function cultivate(){
+  const speed = LINGGEN_SPEED[player.linggen] || 1.0;
+  const base = 10 + player.realm * 8 + Math.floor(Math.random()*(10+player.realm*5));
+  const gain = Math.floor(base * speed);
+  player.exp += gain;
+  // 真气恢复
+  player.qi = Math.min(player.maxQi, player.qi + Math.floor(player.maxQi*0.2));
+  saveGame();
+  addLog(`潜心修炼，获得 +${gain} 修为。真气恢复少许。`);
+}
+
+function breakthrough(){
+  const p = player;
+  // 大乘圆满
+  if(p.realm >= MAJOR_NAMES.length-1 && p.stage >= 2){
+    addLog('已达天地极致，无法再突破。');
+    return;
+  }
+  const required = getNextExpRequirement();
+  if(p.exp < required){
+    addLog(`修为不足，还需 ${required - p.exp} 点经验。`);
+    return;
+  }
+
+  let successRate, isMajorBreak = (p.stage === 2);
+  if(isMajorBreak){
+    successRate = Math.max(20, 80 - p.realm * 6);
+  } else {
+    successRate = 85 - p.realm * 2;
+  }
+
+  const roll = Math.floor(Math.random()*100)+1;
+  if(roll <= successRate){
+    // 成功
+    if(isMajorBreak){
+      p.realm++;
+      p.stage = 0;
+    } else {
+      p.stage++;
+    }
+    p.exp = 0;
+    recalcStats(p);
+    p.hp = p.maxHp;
+    p.qi = p.maxQi;
+    saveGame();
+    addLog(`🎉 突破成功！当前境界：${MAJOR_NAMES[p.realm]}·${MINOR_NAMES[p.stage]}`);
+  } else {
+    const loss = Math.floor(p.exp * 0.25);
+    p.exp = Math.max(0, p.exp - loss);
+    saveGame();
+    addLog(`💥 突破失败，修为反噬，损失 ${loss} 点经验。`);
+  }
+}
+
+// ==================== 交互式战斗系统 ====================
+function startExplore(){
+  const p = player;
+  if(p.hp <= 0){ addLog('重伤未愈，无法探索。'); return; }
+
+  // 生成怪物
+  const names = ["山贼","妖兽","邪修","石魔","毒蝎","幽冥鬼卒","血蝠","黑水玄蛇","金甲尸","梦魇","噬魂兽"];
+  const level = Math.min(Math.max(0, p.realm + Math.floor(Math.random()*3)-1), names.length-1);
+  const mob = {
+    name: names[level],
+    hp: 40 + level*35 + Math.floor(Math.random()*(20+level*10)),
+    maxHp: 0,
+    atk: 5 + level*8 + Math.floor(Math.random()*(5+level*4)),
+    def: 2 + level*5 + Math.floor(Math.random()*(3+level*2)),
+    expRwd: 25 + level*20 + Math.floor(Math.random()*30),
+    stoneRwd: 10 + level*15 + Math.floor(Math.random()*20),
+  };
+  mob.maxHp = mob.hp;
+
+  battleState = { mob, log: [`⚔️ 遭遇【${mob.name}】！`] };
+  renderBattle();
+}
+
+function renderBattle(){
+  const app = document.getElementById('app');
+  const { mob, log } = battleState;
+  const p = player;
+  let wujiBtns = '';
+  p.wuji.forEach(wName => {
+    const w = WUJI_LIST[wName];
+    if(w && p.qi >= (w.cost||0)){
+      wujiBtns += `<button class="btn small green" onclick="useWuji('${wName}')">⚡${wName}(-${w.cost}气)</button>`;
+    }
+  });
+
+  app.innerHTML = `<div class="panel">
+    <h3>⚔️ ${mob.name}</h3>
+    <div>生命：${mob.hp}/${mob.maxHp}  攻击：${mob.atk}  防御：${mob.def}</div>
+    <div style="margin:10px 0">你的状态：❤️ ${p.hp}/${p.maxHp}  ⚡ ${p.qi}/${p.maxQi}</div>
+    <div class="flex-row">
+      <button class="btn gold" onclick="playerAttack()">⚔️普通攻击</button>
+      ${wujiBtns}
+    </div>
+    <button class="btn small" style="background:#4a2020" onclick="fleeBattle()">🏃逃跑</button>
+    <div id="battleLog" style="background:#0f0f0f;padding:8px;margin-top:8px;max-height:120px;overflow-y:auto;font-size:0.9em">${log.join('<br>')}</div>
+  </div>`;
+}
+
+window.playerAttack = function(){
+  if(!battleState) return;
+  const { mob } = battleState;
+  const dmg = Math.max(1, player.atk - mob.def + Math.floor(Math.random()*5));
+  mob.hp -= dmg;
+  battleState.log.push(`你挥剑攻击，造成 ${dmg} 点伤害。`);
+  checkBattleEnd();
+};
+
+window.useWuji = function(wName){
+  if(!battleState) return;
+  const w = WUJI_LIST[wName];
+  if(!w || player.qi < (w.cost||0)) return;
+
+  player.qi -= w.cost;
+  const { mob } = battleState;
+  let msg = '';
+  if(w.dmg){
+    const totalAtk = player.atk + w.dmg;
+    const dmg = Math.max(1,totalAtk - mob.def + Math.floor(Math.random()*5));
+    mob.hp -= dmg;
+    msg = `施展【${wName}】，造成 ${dmg} 点伤害。`;
+  } else if(w.heal){
+    player.hp = Math.min(player.maxHp, player.hp + w.heal);
+    msg = `施展【${wName}】，恢复 ${w.heal} 点生命。`;
+  }
+  battleState.log.push(msg);
+  checkBattleEnd();
+};
+
+function checkBattleEnd(){
+  if(!battleState) return;
+  const { mob } = battleState;
+  if(mob.hp <= 0){
+    // 胜利
+    player.exp += mob.expRwd;
+    player.spiritStones += mob.stoneRwd;
+    player.qi = Math.min(player.maxQi, player.qi + 10);
+    // 随机掉落物品
+    let dropMsg = tryItemDrop();
+    battleState.log.push(`✅ 击败【${mob.name}】！经验+${mob.expRwd}，灵石+${mob.stoneRwd}${dropMsg}`);
+    if(player.atkBuff){
+      player.atkBuff = 0;
+      recalcStats(player);
+      battleState.log.push('丹药效果消退。');
+    }
+    saveGame();
+    endBattle();
+  } else {
+    // 怪物攻击
+    const dmg = Math.max(1, mob.atk - player.def + Math.floor(Math.random()*5));
+    player.hp -= dmg;
+    battleState.log.push(`${mob.name} 反击，造成 ${dmg} 点伤害。`);
+    if(player.hp <= 0){
+      player.spiritStones = Math.max(0, player.spiritStones - Math.floor(player.spiritStones*0.2));
+      player.hp = 1;
+      player.atkBuff = 0;
+      recalcStats(player);
+      saveGame();
+      battleState.log.push('💀 你被击败，灵石被抢走一些…');
+      endBattle();
+    } else {
+      saveGame();
+      renderBattle();
+    }
+  }
+}
+
+function fleeBattle(){
+  if(Math.random() < 0.5){
+    battleState.log.push('🏃 你成功逃跑了。');
+  } else {
+    const dmg = Math.max(1, battleState.mob.atk - player.def + Math.floor(Math.random()*5));
+    player.hp -= dmg;
+    battleState.log.push(`逃跑失败！${battleState.mob.name} 追击造成 ${dmg} 点伤害。`);
+    if(player.hp <= 0){
+      player.hp = 1;
+      player.spiritStones = Math.max(0, player.spiritStones - 10);
+    }
+  }
+  saveGame();
+  endBattle();
+}
+
+function endBattle(){
+  gameLog = gameLog.concat(battleState.log);
+  battleState = null;
+  recalcStats(player);
+  saveGame();
+  render();
+}
+
+function tryItemDrop(){
+  if(Math.random() > 0.3) return ''; // 30%概率掉落
+  const pool = [];
+  // 随机选一个物品类型
+  const type = Math.random();
+  if(type < 0.4 && player.gongfa.length < Object.keys(GONGFA_LIST).length){
+    const g = Object.keys(GONGFA_LIST).filter(x => !player.gongfa.includes(x));
+    if(g.length) pool.push({type:'gongfa', name: g[Math.floor(Math.random()*g.length)]});
+  }
+  if(type >= 0.4 && type < 0.8 && player.wuji.length < Object.keys(WUJI_LIST).length){
+    const w = Object.keys(WUJI_LIST).filter(x => !player.wuji.includes(x));
+    if(w.length) pool.push({type:'wuji', name: w[Math.floor(Math.random()*w.length)]});
+  }
+  if(type >= 0.8 && player.fabao.length < Object.keys(FABAO_LIST).length){
+    const f = Object.keys(FABAO_LIST).filter(x => !player.fabao.includes(x));
+    if(f.length) pool.push({type:'fabao', name: f[Math.floor(Math.random()*f.length)]});
+  }
+  if(pool.length === 0) return '';
+  const item = pool[Math.floor(Math.random()*pool.length)];
+  if(item.type === 'gongfa') player.gongfa.push(item.name);
+  else if(item.type === 'wuji') player.wuji.push(item.name);
+  else if(item.type === 'fabao') player.fabao.push(item.name);
+  recalcStats(player);
+  return `\n🎁 获得【${item.name}】！`;
+}
+
+// ==================== 物品展示与商店 ====================
+function showItems(type, title){
+  const p = player;
+  let list = [];
+  let desc = '';
+  if(type === 'gongfa'){
+    list = p.gongfa;
+    desc = '功法被动生效，已学：';
+  } else if(type === 'wuji'){
+    list = p.wuji;
+    desc = '武技在战斗中使用，已学：';
+  } else if(type === 'fabao'){
+    list = p.fabao;
+    desc = '法宝常驻属性，已拥有：';
+  }
+  let itemsHtml = list.length ? list.map(n => `<p>📌 ${n}</p >`).join('') : '<p>暂无</p >';
+  document.getElementById('app').innerHTML = `<div class="panel">
+    <h3>${title}</h3>
+    <p>${desc}</p >
+    ${itemsHtml}
+    <button class="btn back-btn" onclick="render()">返回</button>
+  </div>`;
+}
+
+function showLinggen(){
+  const p = player;
+  const speed = LINGGEN_SPEED[p.linggen] || 1.0;
+  document.getElementById('app').innerHTML = `<div class="panel">
+    <h3>🌀 灵根</h3>
+    <p>灵根：${p.linggen}</p >
+    <p>修炼速度：${Math.floor((speed-1)*100)}% 加成</p >
+    <button class="btn back-btn" onclick="render()">返回</button>
+  </div>`;
+}
+
+function shopView(){
+  const p = player;
+  // 随机三种商品：丹药 + 随机功法/武技/法宝
+  const drugItems = [
+    {name:'续命丹', cost:30, desc:'生命全满'},
+    {name:'回春散', cost:15, desc:'恢复50%生命'},
+    {name:'龙虎丹', cost:50, desc:'下次战斗攻击+20'}
+  ];
+  let specialItem = null;
+  const rand = Math.random();
+  if(rand < 0.3){
+    const g = Object.keys(GONGFA_LIST).filter(x => !p.gongfa.includes(x));
+    if(g.length) specialItem = {type:'gongfa', name: g[Math.floor(Math.random()*g.length)], cost:80};
+  } else if(rand < 0.6){
+    const w = Object.keys(WUJI_LIST).filter(x => !p.wuji.includes(x));
+    if(w.length) specialItem = {type:'wuji', name: w[Math.floor(Math.random()*w.length)], cost:100};
+  } else {
+    const f = Object.keys(FABAO_LIST).filter(x => !p.fabao.includes(x));
+    if(f.length) specialItem = {type:'fabao', name: f[Math.floor(Math.random()*f.length)], cost:120};
+  }
+
+  let html = `<div class="panel"><h3>🏪 灵药阁</h3><p>灵石：💎 ${p.spiritStones}</p >`;
+  drugItems.forEach(d => html += `<button class="btn small" onclick="buyItem('drug','${d.name}')">${d.name} - ${d.cost}灵石</button>`);
+  if(specialItem) html += `<button class="btn small gold" onclick="buyItem('${specialItem.type}','${specialItem.name}')">${specialItem.name} - ${specialItem.cost}灵石</button>`;
+  html += `<button class="btn back-btn" onclick="render()">离开</button></div><div id="shopMsg"></div>`;
+  document.getElementById('app').innerHTML = html;
+
+  window.buyItem = function(type, name){
+    let cost = 0;
+    if(type === 'drug'){
+      if(name === '续命丹') cost = 30;
+      else if(name === '回春散') cost = 15;
+      else if(name === '龙虎丹') cost = 50;
+    } else if(type === 'gongfa') cost = 80;
+    else if(type === 'wuji') cost = 100;
+    else if(type === 'fabao') cost = 120;
+
+    if(p.spiritStones < cost){
+      document.getElementById('shopMsg').innerHTML = '<p style="color:red">灵石不足</p >';
+      return;
+    }
+    p.spiritStones -= cost;
+    let msg = '';
+    if(type === 'drug'){
+      if(name === '续命丹'){ p.hp = p.maxHp; msg='生命全满'; }
+      else if(name === '回春散'){ p.hp = Math.min(p.maxHp, p.hp + Math.floor(p.maxHp/2)); msg='恢复50%生命'; }
+      else if(name === '龙虎丹'){ p.atkBuff = 20; recalcStats(p); msg='下次战斗攻击+20'; }
+    } else if(type === 'gongfa'){
+      p.gongfa.push(name); msg=`习得功法【${name}】`;
+    } else if(type === 'wuji'){
+      p.wuji.push(name); msg=`习得武技【${name}】`;
+    } else if(type === 'fabao'){
+      p.fabao.push(name); msg=`获得法宝【${name}】`;
+    }
+    recalcStats(p);
+    saveGame();
+    document.getElementById('shopMsg').innerHTML = `<p>${msg}</p >`;
+    // 刷新商店
+    setTimeout(shopView, 800);
+  };
+}
+
+// ==================== 初始化 ====================
+if(!loadGame()){
+  player = null;
+}
+render();
+</script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
